@@ -1,0 +1,723 @@
+-- los4r_kid v6 (FINAL - full integrated)
+-- Admin/debug panel for your shooter (place in StarterPlayerScripts). Press E to toggle.
+
+-- Services
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local SoundService = game:GetService("SoundService")
+local Workspace = game:GetService("Workspace")
+
+-- Config
+local TOGGLE_KEY = Enum.KeyCode.E
+local DEFAULT_FLY_SPEED = 100
+local DEFAULT_WALK_SPEED = 16
+local FLY_ACCEL = 8
+local FLY_UP_KEY = Enum.KeyCode.Space
+local FLY_DOWN_KEY = Enum.KeyCode.LeftControl
+local LOG_MAX_LINES = 18
+local MAIN_HEIGHT = 460
+local CONTENT_TOP = 86
+local LOG_HEIGHT = 120
+local CONTENT_HEIGHT = MAIN_HEIGHT - CONTENT_TOP - LOG_HEIGHT
+
+-- Themes (Pink default)
+local THEMES = {
+	Pink = { Primary = Color3.fromRGB(15,15,25), Accent = Color3.fromRGB(255,105,180), Text = Color3.fromRGB(255,255,255), BtnText = Color3.fromRGB(0,0,0), LogBg = Color3.fromRGB(0,0,0) },
+	Dark = { Primary = Color3.fromRGB(20,20,20), Accent = Color3.fromRGB(120,120,120), Text = Color3.fromRGB(220,220,220), BtnText = Color3.fromRGB(255,255,255), LogBg = Color3.fromRGB(8,8,10) },
+	Blue = { Primary = Color3.fromRGB(6,10,25), Accent = Color3.fromRGB(85,170,255), Text = Color3.fromRGB(235,245,255), BtnText = Color3.fromRGB(0,0,0), LogBg = Color3.fromRGB(2,6,12) },
+	Mint = { Primary = Color3.fromRGB(12,20,18), Accent = Color3.fromRGB(120,230,180), Text = Color3.fromRGB(240,255,250), BtnText = Color3.fromRGB(0,0,0), LogBg = Color3.fromRGB(6,10,8) }
+}
+
+-- Player & runtime state
+local player = Players.LocalPlayer
+local char = player.Character or player.CharacterAdded:Wait()
+local hum = char:WaitForChild("Humanoid")
+local hrp = char:WaitForChild("HumanoidRootPart")
+
+local guiOpen = false
+local flying = false
+local mouseFlyEnabled = false
+local espEnabled = false
+local noClipEnabled = false
+local invisEnabled = false
+local speedBoosted = false
+local softAimEnabled = false
+
+local flyConnection, mouseFlyConnection, noClipConnection, softAimConnection = nil, nil, nil, nil
+local highlights = {}
+local originalTransparency = {}
+local originalWalkSpeed = hum.WalkSpeed or DEFAULT_WALK_SPEED
+
+local flySpeed = DEFAULT_FLY_SPEED
+local walkSpeed = DEFAULT_WALK_SPEED
+local espMode = "Players"
+
+if not player:GetAttribute("los4r_theme") then player:SetAttribute("los4r_theme","Pink") end
+local currentThemeName = player:GetAttribute("los4r_theme") or "Pink"
+
+-- Sound
+local toggleSound = Instance.new("Sound")
+toggleSound.SoundId = "rbxassetid://6534947242"
+toggleSound.Volume = 0.45
+toggleSound.Parent = SoundService
+
+-- UI BUILD
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "los4r_kid"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = player:WaitForChild("PlayerGui")
+
+local main = Instance.new("Frame")
+main.Name = "MainFrame"
+main.Size = UDim2.new(0,560,0,MAIN_HEIGHT)
+main.Position = UDim2.new(0.18,0,0.12,0)
+main.BackgroundColor3 = THEMES[currentThemeName].Primary
+main.BorderSizePixel = 0
+main.Active = true
+main.Draggable = true
+main.Visible = false
+main.Parent = screenGui
+
+local fadeFrame = Instance.new("Frame")
+fadeFrame.Size = UDim2.new(1,0,1,0)
+fadeFrame.Position = UDim2.new(0,0,0,0)
+fadeFrame.BackgroundColor3 = Color3.new(0,0,0)
+fadeFrame.BackgroundTransparency = 1
+fadeFrame.ZIndex = 90
+fadeFrame.Parent = main
+
+local title = Instance.new("TextLabel")
+title.Name = "Title"
+title.Size = UDim2.new(1,0,0,46)
+title.Position = UDim2.new(0,0,0,0)
+title.BackgroundTransparency = 1
+title.Font = Enum.Font.RobotoMono
+title.TextScaled = true
+title.Text = "los4r_kid"
+title.TextColor3 = THEMES[currentThemeName].Accent
+title.Parent = main
+
+local tabs = Instance.new("Frame")
+tabs.Size = UDim2.new(1,-16,0,32)
+tabs.Position = UDim2.new(0,8,0,46)
+tabs.BackgroundTransparency = 1
+tabs.Parent = main
+
+local function makeTabButton(text, x)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0,100,1,0)
+	b.Position = UDim2.new(0, x, 0, 0)
+	b.Text = text
+	b.Font = Enum.Font.SourceSansBold
+	b.TextSize = 14
+	b.Parent = tabs
+	return b
+end
+
+local tabMainBtn = makeTabButton("Main", 0)
+local tabSettingsBtn = makeTabButton("Settings", 110)
+local tabThemesBtn = makeTabButton("Themes", 220)
+
+local function createContentFrame(name)
+	local f = Instance.new("Frame")
+	f.Name = name
+	f.Size = UDim2.new(1, -16, 0, CONTENT_HEIGHT)
+	f.Position = UDim2.new(0, 8, 0, CONTENT_TOP)
+	f.BackgroundTransparency = 1
+	f.Parent = main
+	return f
+end
+
+local contentMain = createContentFrame("ContentMain")
+local contentSettings = createContentFrame("ContentSettings"); contentSettings.Visible = false
+local contentThemes = createContentFrame("ContentThemes"); contentThemes.Visible = false
+
+-- Left holders (UIListLayout -> full width buttons)
+local function makeLeftHolder(parent)
+	local holder = Instance.new("ScrollingFrame")
+	holder.Name = "Holder"
+	holder.Size = UDim2.new(0.66, -12, 1, 0)
+	holder.Position = UDim2.new(0, 0, 0, 0)
+	holder.BackgroundTransparency = 1
+	holder.BorderSizePixel = 0
+	holder.ScrollBarThickness = 6
+	holder.Parent = parent
+
+	local layout = Instance.new("UIListLayout")
+	layout.Parent = holder
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Padding = UDim.new(0,8)
+	layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+		holder.CanvasSize = UDim2.new(0,0,0, layout.AbsoluteContentSize.Y + 12)
+	end)
+	return holder
+end
+
+local holderMain = makeLeftHolder(contentMain)
+local holderSettings = makeLeftHolder(contentSettings)
+local holderThemes = makeLeftHolder(contentThemes)
+
+-- Right panes with scrolls
+local function makeRightPane(parent)
+	local rp = Instance.new("Frame")
+	rp.Name = "RightPane"
+	rp.Size = UDim2.new(0.34, -12, 1, 0)
+	rp.Position = UDim2.new(0.66, 8, 0, 0)
+	rp.BackgroundTransparency = 1
+	rp.Parent = parent
+
+	local scroll = Instance.new("ScrollingFrame")
+	scroll.Size = UDim2.new(1, 0, 1, 0)
+	scroll.Position = UDim2.new(0,0,0,0)
+	scroll.BackgroundTransparency = 1
+	scroll.ScrollBarThickness = 6
+	scroll.Parent = rp
+
+	local layout = Instance.new("UIListLayout")
+	layout.Parent = scroll
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Padding = UDim.new(0,8)
+	return {frame = rp, scroll = scroll, layout = layout}
+end
+
+local rightMain = makeRightPane(contentMain)
+local rightSettings = makeRightPane(contentSettings)
+local rightThemes = makeRightPane(contentThemes)
+
+-- Log (anchored to bottom)
+local logBox = Instance.new("TextLabel")
+logBox.Name = "LogBox"
+logBox.Size = UDim2.new(1, -16, 0, LOG_HEIGHT)
+logBox.Position = UDim2.new(0, 8, 1, -LOG_HEIGHT - 8)
+logBox.BackgroundColor3 = THEMES[currentThemeName].LogBg
+logBox.BackgroundTransparency = 0.12
+logBox.TextColor3 = THEMES[currentThemeName].Text
+logBox.Font = Enum.Font.Code
+logBox.TextXAlignment = Enum.TextXAlignment.Left
+logBox.TextYAlignment = Enum.TextYAlignment.Top
+logBox.TextWrapped = true
+logBox.TextSize = 14
+logBox.ZIndex = 50
+logBox.Text = "los4r_kid loaded. Press E to open."
+logBox.Parent = main
+
+-- Safe addLog
+local function addLog(line)
+	local ts = os.date("%H:%M:%S")
+	local new = ("[%s] %s\n"):format(ts, tostring(line))
+	logBox.Text = new .. logBox.Text
+	local count = 0
+	for _ in logBox.Text:gmatch("\n") do count = count + 1 end
+	if count > LOG_MAX_LINES then
+		local kept = {}
+		local c = 0
+		for ln in logBox.Text:gmatch("[^\n]+") do
+			c = c + 1
+			if c <= LOG_MAX_LINES then table.insert(kept, ln) end
+		end
+		logBox.Text = table.concat(kept, "\n") .. "\n"
+	end
+end
+
+-- Theme application
+local function applyThemeToGui(themeName)
+	local t = THEMES[themeName] or THEMES.Pink
+	currentThemeName = themeName
+	main.BackgroundColor3 = t.Primary
+	title.TextColor3 = t.Accent
+
+	local function styleButton(b)
+		if b and b:IsA("TextButton") then
+			b.BackgroundColor3 = t.Accent
+			b.TextColor3 = t.BtnText
+			b.Font = Enum.Font.SourceSansBold
+			b.TextSize = 16
+			b.TextScaled = false
+		end
+	end
+
+	-- style holder buttons
+	for _,inst in ipairs(holderMain:GetDescendants()) do styleButton(inst) end
+	for _,inst in ipairs(holderSettings:GetDescendants()) do styleButton(inst) end
+	for _,inst in ipairs(holderThemes:GetDescendants()) do styleButton(inst) end
+
+	-- style right pane controls
+	for _,inst in ipairs(rightMain.frame:GetDescendants()) do
+		if inst:IsA("TextLabel") or inst:IsA("TextBox") then inst.TextColor3 = t.Text end
+		styleButton(inst)
+	end
+	for _,inst in ipairs(rightSettings.frame:GetDescendants()) do
+		if inst:IsA("TextLabel") or inst:IsA("TextBox") then inst.TextColor3 = t.Text end
+		styleButton(inst)
+	end
+	for _,inst in ipairs(rightThemes.frame:GetDescendants()) do
+		if inst:IsA("TextLabel") or inst:IsA("TextBox") then inst.TextColor3 = t.Text end
+		styleButton(inst)
+	end
+
+	-- theme list buttons (inside scroll)
+	for _,c in ipairs(rightThemes.scroll:GetChildren()) do if c:IsA("TextButton") then c.BackgroundColor3 = t.Accent; c.TextColor3 = t.BtnText end end
+
+	-- log
+	logBox.BackgroundColor3 = t.LogBg
+	logBox.TextColor3 = t.Text
+end
+
+-- Utility to create full-width buttons in holders
+local function makeHolderButton(holder, text, callback)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, -12, 0, 38)
+	b.BackgroundColor3 = THEMES[currentThemeName].Accent
+	b.TextColor3 = THEMES[currentThemeName].BtnText
+	b.Font = Enum.Font.SourceSansBold
+	b.Text = text
+	b.TextScaled = true
+	b.Parent = holder
+	b.MouseButton1Click:Connect(function()
+		local ok, err = pcall(callback)
+		if not ok then addLog("Error: "..tostring(err)) end
+	end)
+	return b
+end
+
+-- Utility to create buttons in right pane scroll
+local function makeRightButton(rightScroll, text, callback)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, -12, 0, 32)
+	b.BackgroundColor3 = THEMES[currentThemeName].Accent
+	b.TextColor3 = THEMES[currentThemeName].BtnText
+	b.Text = text
+	b.Font = Enum.Font.SourceSans
+	b.Parent = rightScroll
+	b.MouseButton1Click:Connect(function()
+		local ok, err = pcall(callback)
+		if not ok then addLog("Error: "..tostring(err)) end
+	end)
+	return b
+end
+
+----------------------------------------------------------------
+-- FEATURES
+----------------------------------------------------------------
+-- Fly (BodyGyro + BodyVelocity, lerped)
+local function startFly()
+	if flying then return end
+	flying = true
+	local gyro = Instance.new("BodyGyro"); gyro.MaxTorque = Vector3.new(9e9,9e9,9e9); gyro.P = 20000; gyro.Parent = hrp
+	local vel = Instance.new("BodyVelocity"); vel.MaxForce = Vector3.new(9e9,9e9,9e9); vel.Velocity = Vector3.new(0,0,0); vel.Parent = hrp
+	if flyConnection then flyConnection:Disconnect() end
+	flyConnection = RunService.RenderStepped:Connect(function(dt)
+		if not flying then return end
+		local cam = Workspace.CurrentCamera
+		if cam then gyro.CFrame = cam.CFrame end
+		local move = Vector3.zero
+		if UIS:IsKeyDown(Enum.KeyCode.W) then move += cam.CFrame.LookVector end
+		if UIS:IsKeyDown(Enum.KeyCode.S) then move -= cam.CFrame.LookVector end
+		if UIS:IsKeyDown(Enum.KeyCode.A) then move -= cam.CFrame.RightVector end
+		if UIS:IsKeyDown(Enum.KeyCode.D) then move += cam.CFrame.RightVector end
+		if UIS:IsKeyDown(FLY_UP_KEY) then move += Vector3.new(0,1,0) end
+		if UIS:IsKeyDown(FLY_DOWN_KEY) then move -= Vector3.new(0,1,0) end
+		if move.Magnitude > 0 then move = move.Unit * flySpeed else move = Vector3.new(0,0,0) end
+		vel.Velocity = vel.Velocity:Lerp(move, math.clamp(dt * FLY_ACCEL, 0, 1))
+	end)
+	addLog("Fly ON (speed="..tostring(flySpeed)..")")
+end
+
+local function stopFly()
+	flying = false
+	if flyConnection then flyConnection:Disconnect(); flyConnection = nil end
+	for _,v in ipairs(hrp:GetChildren()) do if v:IsA("BodyGyro") or v:IsA("BodyVelocity") then v:Destroy() end end
+	addLog("Fly OFF")
+end
+
+-- MouseFly (smooth + WASD steering, moves HRP not camera)
+local function startMouseFly()
+	if mouseFlyEnabled then return end
+	mouseFlyEnabled = true
+	local speed = 0
+	local accel = 60 -- units per second^2
+	local maxSpeed = flySpeed * 2
+	if mouseFlyConnection then mouseFlyConnection:Disconnect() end
+	mouseFlyConnection = RunService.RenderStepped:Connect(function(dt)
+		-- only move while right mouse is held
+		if UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+			local cam = Workspace.CurrentCamera
+			if not cam then return end
+			local dir = Vector3.zero
+			if UIS:IsKeyDown(Enum.KeyCode.W) then dir += cam.CFrame.LookVector end
+			if UIS:IsKeyDown(Enum.KeyCode.S) then dir -= cam.CFrame.LookVector end
+			if UIS:IsKeyDown(Enum.KeyCode.A) then dir -= cam.CFrame.RightVector end
+			if UIS:IsKeyDown(Enum.KeyCode.D) then dir += cam.CFrame.RightVector end
+			if UIS:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.new(0,1,0) end
+			if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then dir -= Vector3.new(0,1,0) end
+
+			if dir.Magnitude > 0 then
+				speed = math.clamp(speed + accel * dt, 0, maxSpeed)
+				local move = dir.Unit * speed * dt
+				-- keep smooth movement by lerping from current to target CFrame
+				hrp.CFrame = hrp.CFrame:Lerp(hrp.CFrame + move, math.clamp(10 * dt, 0, 1))
+			else
+				-- decelerate
+				speed = math.clamp(speed - accel * dt, 0, maxSpeed)
+			end
+		end
+	end)
+	addLog("MouseFly ON (hold Right Mouse + use WASD/Space/Ctrl)")
+end
+
+local function stopMouseFly()
+	if not mouseFlyEnabled then return end
+	mouseFlyEnabled = false
+	if mouseFlyConnection then mouseFlyConnection:Disconnect(); mouseFlyConnection = nil end
+	addLog("MouseFly OFF")
+end
+
+-- Speed Boost toggle
+local function toggleSpeedBoost()
+	if not speedBoosted then
+		originalWalkSpeed = hum.WalkSpeed
+		hum.WalkSpeed = (walkSpeed or DEFAULT_WALK_SPEED) * 2.5
+		speedBoosted = true
+	else
+		hum.WalkSpeed = originalWalkSpeed or DEFAULT_WALK_SPEED
+		speedBoosted = false
+	end
+	addLog("Speed = "..tostring(hum.WalkSpeed))
+end
+
+-- Sit
+local function sitDown() if hum then hum.Sit = true; addLog("Sat down.") end end
+
+-- ESP: highlights for players / generic models
+local function addHighlightToPlayer(p)
+	if not p or not p.Character then return end
+	if highlights[p] then return end
+	local h = Instance.new("Highlight")
+	h.Name = "los4r_esp"
+	h.FillTransparency = 1
+	h.OutlineColor = THEMES[currentThemeName].Accent
+	h.Adornee = p.Character
+	h.Parent = p.Character
+	highlights[p] = h
+end
+
+local function addHighlightForInstance(inst)
+	if not inst then return end
+	if highlights[inst] then return end
+	if inst:IsA("Model") and inst.PrimaryPart then
+		local h = Instance.new("Highlight")
+		h.Name = "los4r_esp_generic"
+		h.Adornee = inst.PrimaryPart
+		h.FillTransparency = 1
+		h.OutlineColor = THEMES[currentThemeName].Accent
+		h.Parent = inst
+		highlights[inst] = h
+	end
+end
+
+local function removeAllHighlights()
+	for k,_ in pairs(highlights) do
+		pcall(function() if highlights[k] then highlights[k]:Destroy() end end)
+	end
+	highlights = {}
+end
+
+local function toggleESP()
+	espEnabled = not espEnabled
+	if espEnabled then
+		if espMode == "Players" then
+			for _,p in ipairs(Players:GetPlayers()) do addHighlightToPlayer(p) end
+			Players.PlayerAdded:Connect(function(p)
+				p.CharacterAdded:Connect(function()
+					if espEnabled and espMode == "Players" then task.wait(0.06); addHighlightToPlayer(p) end
+				end)
+			end)
+		else
+			for _,inst in ipairs(Workspace:GetDescendants()) do
+				if inst:IsA("Model") and not Players:GetPlayerFromCharacter(inst) and inst.PrimaryPart then
+					addHighlightForInstance(inst)
+				end
+			end
+		end
+		addLog("ESP ON ("..espMode..")")
+	else
+		removeAllHighlights()
+		addLog("ESP OFF")
+	end
+end
+
+-- NoClip
+local function startNoClip()
+	if noClipEnabled then return end
+	noClipEnabled = true
+	if noClipConnection then noClipConnection:Disconnect() end
+	noClipConnection = RunService.Stepped:Connect(function()
+		if char and char.Parent then
+			for _,part in ipairs(char:GetDescendants()) do
+				if part:IsA("BasePart") then part.CanCollide = false end
+			end
+		end
+	end)
+	addLog("NoClip ON")
+end
+
+local function stopNoClip()
+	noClipEnabled = false
+	if noClipConnection then noClipConnection:Disconnect(); noClipConnection = nil end
+	addLog("NoClip OFF")
+end
+
+-- Invisibility
+local function enableInvis()
+	if invisEnabled then return end
+	invisEnabled = true
+	for _,p in ipairs(char:GetDescendants()) do
+		if p:IsA("BasePart") then originalTransparency[p] = p.Transparency; p.LocalTransparencyModifier = 1 end
+	end
+	addLog("Invisibility ON")
+end
+
+local function disableInvis()
+	if not invisEnabled then return end
+	invisEnabled = false
+	for p,trans in pairs(originalTransparency) do
+		if p and p.Parent then p.LocalTransparencyModifier = 0; p.Transparency = trans end
+	end
+	originalTransparency = {}
+	addLog("Invisibility OFF")
+end
+
+-- Teleports
+local function teleportToRandom()
+	local list = {}
+	for _,p in ipairs(Players:GetPlayers()) do
+		if p ~= player and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then table.insert(list,p) end
+	end
+	if #list == 0 then addLog("No other players.") return end
+	local t = list[math.random(1,#list)]
+	hrp.CFrame = t.Character.HumanoidRootPart.CFrame + Vector3.new(2,0,0)
+	addLog("Teleported to "..t.Name)
+end
+
+local function teleportToMouseOnce(showAlert)
+	local m = player:GetMouse()
+	if m and m.Hit then
+		hrp.CFrame = CFrame.new(m.Hit.Position + Vector3.new(0,3,0))
+		addLog("Teleported to mouse.")
+		if showAlert then
+			-- fake alert only for this explicit button usage
+			local alert = Instance.new("TextLabel")
+			alert.Size = UDim2.new(0.7,0,0.12,0)
+			alert.Position = UDim2.new(0.15,0,0.06,0)
+			alert.BackgroundColor3 = Color3.new(0,0,0)
+			alert.TextColor3 = THEMES[currentThemeName].Accent
+			alert.TextScaled = true
+			alert.Font = Enum.Font.Bangers
+			alert.Text = "🖱️ Press CTRL + Left Click to teleport!"
+			alert.Parent = screenGui
+			alert.ZIndex = 200
+			task.spawn(function()
+				task.wait(1.2)
+				for i=1,25 do
+					alert.TextTransparency = i/25
+					alert.BackgroundTransparency = 0.2 + (i/25)*0.8
+					task.wait(0.03)
+				end
+				pcall(function() alert:Destroy() end)
+			end)
+		end
+	else
+		addLog("Mouse position not found.")
+	end
+end
+
+-- CTRL + Click TP (always active) - no fake alert
+UIS.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		if UIS:IsKeyDown(Enum.KeyCode.LeftControl) or UIS:IsKeyDown(Enum.KeyCode.RightControl) then
+			local m = player:GetMouse()
+			if m and m.Hit then hrp.CFrame = CFrame.new(m.Hit.Position + Vector3.new(0,3,0)); addLog("Ctrl+Click TP to mouse performed.") else addLog("Ctrl+Click: mouse target not found.") end
+		end
+	end
+end)
+
+-- Soft Aim (auto-target nearest visible player with a soft lerp)
+local SOFT_AIM_FOV = 140 -- pixels radius
+local SOFT_AIM_SPEED = 0.12
+local function getClosestVisiblePlayerRoot()
+	local cam = Workspace.CurrentCamera
+	if not cam then return nil end
+	local mouse = player:GetMouse()
+	local best, bestDist = nil, SOFT_AIM_FOV
+	for _,p in ipairs(Players:GetPlayers()) do
+		if p ~= player and p.Character and p.Character:FindFirstChild("HumanoidRootPart") and p.Character:FindFirstChildOfClass("Humanoid") and p.Character:FindFirstChildOfClass("Humanoid").Health > 0 then
+			local root = p.Character.HumanoidRootPart
+			local spos, onScreen = cam:WorldToViewportPoint(root.Position)
+			if onScreen then
+				local dist = (Vector2.new(spos.X, spos.Y) - Vector2.new(mouse.X, mouse.Y)).Magnitude
+				if dist < bestDist then bestDist = dist; best = root end
+			end
+		end
+	end
+	return best
+end
+
+local function startSoftAim()
+	if softAimConnection then softAimConnection:Disconnect(); softAimConnection = nil end
+	softAimConnection = RunService.RenderStepped:Connect(function()
+		if not softAimEnabled then return end
+		local cam = Workspace.CurrentCamera
+		local targetRoot = getClosestVisiblePlayerRoot()
+		if cam and targetRoot then
+			local dir = (targetRoot.Position - cam.CFrame.Position).Unit
+			local curLook = cam.CFrame.LookVector
+			local newLook = curLook:Lerp(dir, SOFT_AIM_SPEED)
+			cam.CFrame = CFrame.new(cam.CFrame.Position, cam.CFrame.Position + newLook)
+		end
+	end)
+end
+
+local function stopSoftAim()
+	if softAimConnection then softAimConnection:Disconnect(); softAimConnection = nil end
+end
+
+----------------------------------------------------------------
+-- UI CONTENT: Settings, Themes, Main buttons
+----------------------------------------------------------------
+-- Settings right pane (populate controls)
+local sTitle = Instance.new("TextLabel"); sTitle.Size = UDim2.new(1,-12,0,22); sTitle.BackgroundTransparency = 1; sTitle.Text = "Settings"; sTitle.Font = Enum.Font.SourceSansBold; sTitle.TextSize = 18; sTitle.TextColor3 = THEMES[currentThemeName].Accent; sTitle.Parent = rightSettings.scroll
+
+-- Fly speed
+local flyLabel = Instance.new("TextLabel"); flyLabel.Size = UDim2.new(1,-12,0,20); flyLabel.BackgroundTransparency = 1; flyLabel.Text = "Fly speed:"; flyLabel.TextXAlignment = Enum.TextXAlignment.Left; flyLabel.Parent = rightSettings.scroll
+local flyBox = Instance.new("TextBox"); flyBox.Size = UDim2.new(1,-12,0,28); flyBox.PlaceholderText = tostring(flySpeed); flyBox.ClearTextOnFocus = false; flyBox.Parent = rightSettings.scroll
+flyBox.FocusLost:Connect(function()
+	if flyBox.Text ~= "" then
+		local n = tonumber(flyBox.Text)
+		if n and n > 0 then flySpeed = n; addLog("Fly speed set to "..tostring(flySpeed)); flyBox.Text = "" else addLog("Invalid fly speed"); flyBox.Text = "" end
+	end
+end)
+
+-- Walk speed
+local walkLabel = Instance.new("TextLabel"); walkLabel.Size = UDim2.new(1,-12,0,20); walkLabel.BackgroundTransparency = 1; walkLabel.Text = "Walk speed:"; walkLabel.TextXAlignment = Enum.TextXAlignment.Left; walkLabel.Parent = rightSettings.scroll
+local walkBox = Instance.new("TextBox"); walkBox.Size = UDim2.new(1,-12,0,28); walkBox.PlaceholderText = tostring(walkSpeed); walkBox.ClearTextOnFocus = false; walkBox.Parent = rightSettings.scroll
+walkBox.FocusLost:Connect(function()
+	if walkBox.Text ~= "" then
+		local n = tonumber(walkBox.Text)
+		if n and n >= 6 then walkSpeed = n; hum.WalkSpeed = walkSpeed; addLog("Walk speed set to "..tostring(walkSpeed)); walkBox.Text = "" else addLog("Invalid walk speed"); walkBox.Text = "" end
+	end
+end)
+
+-- ESP mode button
+local espModeBtn = Instance.new("TextButton"); espModeBtn.Size = UDim2.new(1,-12,0,28); espModeBtn.Text = espMode; espModeBtn.Parent = rightSettings.scroll
+espModeBtn.MouseButton1Click:Connect(function()
+	if espMode == "Players" then espMode = "Everything" else espMode = "Players" end
+	espModeBtn.Text = espMode
+	if espEnabled then toggleESP(); task.wait(0.06); toggleESP() end
+	addLog("ESP mode set to "..espMode)
+end)
+
+-- Theme buttons
+for name,_ in pairs(THEMES) do
+	local tb = Instance.new("TextButton")
+	tb.Size = UDim2.new(1,-12,0,32)
+	tb.Text = name
+	tb.Parent = rightThemes.scroll
+	tb.MouseButton1Click:Connect(function()
+		player:SetAttribute("los4r_theme", name)
+		applyThemeToGui(name)
+		addLog("Theme set to "..name)
+	end)
+end
+
+-- Main left buttons (full width)
+makeHolderButton(holderMain, "Fly (Toggle)", function() if flying then stopFly() else startFly() end end)
+makeHolderButton(holderMain, "MouseFly (Toggle)", function() if mouseFlyEnabled then stopMouseFly() else startMouseFly() end end)
+makeHolderButton(holderMain, "Speed Boost (Toggle)", function() toggleSpeedBoost() end)
+makeHolderButton(holderMain, "Sit", function() sitDown() end)
+makeHolderButton(holderMain, "ESP (Toggle)", function() toggleESP() end)
+makeHolderButton(holderMain, "NoClip (Toggle)", function() if noClipEnabled then stopNoClip() else startNoClip() end end)
+makeHolderButton(holderMain, "Invisibility (Toggle)", function() if invisEnabled then disableInvis() else enableInvis() end end)
+makeHolderButton(holderMain, "Teleport: Random Player", function() teleportToRandom() end)
+makeHolderButton(holderMain, "Teleport: Mouse (Once)", function() teleportToMouseOnce(true) end)
+makeHolderButton(holderMain, "Soft Aim (Toggle)", function()
+	softAimEnabled = not softAimEnabled
+	if softAimEnabled then startSoftAim(); addLog("Soft Aim ON") else stopSoftAim(); addLog("Soft Aim OFF") end
+end)
+makeHolderButton(holderMain, "Reset Position", function()
+	local spawn = Workspace:FindFirstChild("SpawnLocation") or Workspace:FindFirstChildWhichIsA("BasePart")
+	if spawn then hrp.CFrame = CFrame.new(spawn.Position + Vector3.new(0,5,0)); addLog("Reset to spawn.") else addLog("No spawn found.") end
+end)
+
+-- Tab visuals and switching
+local function setActiveTabVisuals(activeBtn)
+	for _,btn in ipairs({tabMainBtn, tabSettingsBtn, tabThemesBtn}) do
+		btn.BackgroundColor3 = Color3.fromRGB(0,0,0)
+		btn.TextColor3 = THEMES[currentThemeName].Text
+	end
+	if activeBtn then
+		activeBtn.BackgroundColor3 = THEMES[currentThemeName].Accent
+		activeBtn.TextColor3 = THEMES[currentThemeName].BtnText
+	end
+end
+
+local function showTab(name)
+	contentMain.Visible = (name == "Main")
+	contentSettings.Visible = (name == "Settings")
+	contentThemes.Visible = (name == "Themes")
+	applyThemeToGui(currentThemeName)
+	if name == "Main" then setActiveTabVisuals(tabMainBtn)
+	elseif name == "Settings" then setActiveTabVisuals(tabSettingsBtn)
+	elseif name == "Themes" then setActiveTabVisuals(tabThemesBtn) end
+end
+
+tabMainBtn.MouseButton1Click:Connect(function() showTab("Main") end)
+tabSettingsBtn.MouseButton1Click:Connect(function() showTab("Settings") end)
+tabThemesBtn.MouseButton1Click:Connect(function() showTab("Themes") end)
+
+-- Start on Main and apply theme
+showTab("Main")
+applyThemeToGui(currentThemeName)
+addLog("los4r_kid fully loaded. Defaults: fly="..tostring(flySpeed)..", walk="..tostring(walkSpeed)..", ESP="..espMode)
+
+-- Toggle GUI (E) with fade + log
+UIS.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == TOGGLE_KEY then
+		guiOpen = not guiOpen
+		toggleSound:Play()
+		if guiOpen then
+			main.Visible = true
+			TweenService:Create(fadeFrame, TweenInfo.new(0.18), {BackgroundTransparency = 1}):Play()
+			addLog("Menu opened.")
+		else
+			TweenService:Create(fadeFrame, TweenInfo.new(0.18), {BackgroundTransparency = 0}):Play()
+			task.wait(0.18)
+			main.Visible = false
+			addLog("Menu closed.")
+		end
+	end
+end)
+
+-- Respawn handling
+player.CharacterAdded:Connect(function(c)
+	char = c
+	hum = char:WaitForChild("Humanoid")
+	hrp = char:WaitForChild("HumanoidRootPart")
+	-- reapply noClip/invis if necessary
+	if noClipEnabled then
+		if noClipConnection then noClipConnection:Disconnect() end
+		noClipConnection = RunService.Stepped:Connect(function()
+			if char and char.Parent then
+				for _,part in ipairs(char:GetDescendants()) do if part:IsA("BasePart") then part.CanCollide = false end end
+			end
+		end)
+	end
+	if invisEnabled then
+		for _,p in ipairs(char:GetDescendants()) do if p:IsA("BasePart") then p.LocalTransparencyModifier = 1 end end
+	end
+	addLog("Character respawned; bindings updated.")
+end)
